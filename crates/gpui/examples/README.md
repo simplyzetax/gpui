@@ -139,6 +139,8 @@ clipboard.
 - `set_menus` shows application menu setup.
 - `system_notifications` demonstrates posting, replacing, dismissing, and responding to operating-system notifications.
 - `window` demonstrates creating normal, dialog, popup, and floating windows.
+- `window_background` switches between transparency, blur and Liquid Glass.
+  Drag the window over other windows to compare the effects.
 - `window_movable` compares movable and fixed windows with native and custom
   title bars.
 - `window_positioning` demonstrates window bounds and placement.

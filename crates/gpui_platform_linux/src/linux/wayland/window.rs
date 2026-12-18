@@ -2434,12 +2434,19 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
         state.surface.set_opaque_region(None);
     }
 
+    let blur = match state.background_appearance {
+        WindowBackgroundAppearance::Blurred | WindowBackgroundAppearance::LiquidGlass => true,
+        WindowBackgroundAppearance::Opaque
+        | WindowBackgroundAppearance::Transparent
+        | WindowBackgroundAppearance::MicaBackdrop
+        | WindowBackgroundAppearance::MicaAltBackdrop => false,
+    };
     // Prefer the ext-background-effect protocol, as it is DE agnostic and
     // replaces the deprecated kde-blur protocol, which is no longer supported
     // since KDE Plasma 6.7.
     // https://invent.kde.org/plasma/kwin/-/commit/7f9e0aa1cd2c2ab4fea1097800893b6f780089eb
     if let Some(ref background_effects_manager) = state.globals.background_effects_manager {
-        if state.background_appearance == WindowBackgroundAppearance::Blurred {
+        if blur {
             if state.background_effects.is_none() {
                 log::debug!("Using ext-background-effect protocol");
                 let background_effects = background_effects_manager.get_background_effect(
@@ -2463,7 +2470,7 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
             background_effects.destroy();
         }
     } else if let Some(ref blur_manager) = state.globals.kde_blur_manager {
-        if state.background_appearance == WindowBackgroundAppearance::Blurred {
+        if blur {
             if state.kde_blur.is_none() {
                 log::debug!("Using kde-blur protocol");
                 let blur = blur_manager.create(&state.surface, &state.globals.qh, ());

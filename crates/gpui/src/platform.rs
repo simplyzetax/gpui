@@ -3266,6 +3266,11 @@ pub enum WindowBackgroundAppearance {
     MicaBackdrop,
     /// The Mica Alt backdrop material, supported on Windows 11.
     MicaAltBackdrop,
+    /// Liquid Glass behind the window's content on macOS 26 and later.
+    ///
+    /// The glass shows through transparent areas of the window.
+    /// Older macOS versions and other platforms use [`Blurred`](Self::Blurred).
+    LiquidGlass,
 }
 
 /// The text rendering mode to use for drawing glyphs.

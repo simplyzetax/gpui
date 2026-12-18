@@ -61,6 +61,58 @@ fn runs_on_appkit_main_thread() {
 }
 
 #[test]
+async fn liquid_glass_replaces_the_window_background(cx: &mut AsyncApp) {
+    use gpui::WindowBackgroundAppearance::{Blurred, LiquidGlass, Opaque, Transparent};
+    use objc2::runtime::{AnyClass, NSObjectProtocol};
+
+    let options = WindowOptions {
+        window_background: LiquidGlass,
+        show: false,
+        ..crate::desktop::window_options()
+    };
+    let handle = cx
+        .open_window(options, |_, cx| cx.new(|_| EmptyView))
+        .await
+        .unwrap();
+    handle
+        .update(cx, |_, window, _| {
+            let view = native_view(window);
+            let native = view.window().unwrap();
+            let content = native.contentView().unwrap();
+            let blur = AnyClass::get(c"BlurredView").unwrap();
+            let glass = AnyClass::get(c"NSGlassEffectView").unwrap_or(blur);
+            let background = |expected: &AnyClass| {
+                assert!(!native.isOpaque());
+                let views = content.subviews();
+                assert_eq!(views.count(), 2);
+                assert_eq!(views.lastObject().unwrap(), view);
+                let effect = views.firstObject().unwrap();
+                assert!(effect.isKindOfClass(expected));
+                assert_eq!(effect.frame(), content.bounds());
+                effect
+            };
+
+            let initial = background(glass);
+            native.setContentSize(objc2_foundation::NSSize::new(480., 320.));
+            assert_eq!(initial.frame(), content.bounds());
+            window.set_background_appearance(LiquidGlass);
+            assert_eq!(background(glass), initial);
+            window.set_background_appearance(Blurred);
+            background(blur);
+            window.set_background_appearance(LiquidGlass);
+            background(glass);
+            window.set_background_appearance(Transparent);
+            assert_eq!(content.subviews().count(), 1);
+            assert!(!native.isOpaque());
+            window.set_background_appearance(LiquidGlass);
+            window.set_background_appearance(Opaque);
+            assert_eq!(content.subviews().count(), 1);
+            assert!(native.isOpaque());
+        })
+        .unwrap();
+}
+
+#[test]
 async fn window_title_round_trip(cx: &mut AsyncApp) {
     let handle = open_window(false, cx).await;
     let title = handle
