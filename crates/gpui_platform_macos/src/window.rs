@@ -30,7 +30,7 @@ use gpui_platform_apple::display_link::DisplayLinkFrames;
 use gpui_util::ResultExt;
 use objc2::{
     AnyThread, MainThreadMarker, Message, class, msg_send,
-    rc::{Retained, autoreleasepool},
+    rc::{Allocated, Retained, autoreleasepool},
     runtime::{AnyClass, AnyObject, AnyProtocol, Bool, ClassBuilder, ProtocolObject, Sel},
     sel,
 };
@@ -84,7 +84,7 @@ static RESTORES_WORKSPACE_AT_LAUNCH_DEFAULT: Once = Once::new();
 static mut WINDOW_CLASS: *const AnyClass = ptr::null();
 static mut PANEL_CLASS: *const AnyClass = ptr::null();
 static mut VIEW_CLASS: *const AnyClass = ptr::null();
-static mut BLURRED_VIEW_CLASS: *const AnyClass = ptr::null();
+const BLURRED_VIEW_CLASS: &CStr = c"BlurredView";
 static mut WINDOW_STATE_ARCHIVER_DELEGATE_CLASS: *const AnyClass = ptr::null();
 static mut WINDOW_STATE_UNARCHIVER_CLASS: *const AnyClass = ptr::null();
 
@@ -277,8 +277,9 @@ unsafe fn build_classes() {
             crate::quick_look::add_view_methods(&mut decl);
             decl.register()
         };
-        BLURRED_VIEW_CLASS = {
-            let mut decl = ClassBuilder::new(c"BlurredView", class!(NSVisualEffectView)).unwrap();
+        {
+            let mut decl =
+                ClassBuilder::new(BLURRED_VIEW_CLASS, class!(NSVisualEffectView)).unwrap();
             decl.add_method(
                 sel!(initWithFrame:),
                 blurred_view_init_with_frame as extern "C" fn(_, Sel, NSRect) -> *mut AnyObject,
@@ -287,8 +288,8 @@ unsafe fn build_classes() {
                 sel!(updateLayer),
                 blurred_view_update_layer as extern "C" fn(_, Sel),
             );
-            decl.register()
-        };
+            decl.register();
+        }
         WINDOW_STATE_ARCHIVER_DELEGATE_CLASS = {
             let mut decl =
                 ClassBuilder::new(c"GPUIWindowStateArchiverDelegate", class!(NSObject)).unwrap();
@@ -668,7 +669,7 @@ struct MacWindowState {
     foreground_executor: ForegroundExecutor,
     native_window: *mut AnyObject,
     native_view: NonNull<AnyObject>,
-    blurred_view: Option<*mut AnyObject>,
+    background_view: Option<Retained<NSView>>,
     background_appearance: WindowBackgroundAppearance,
     cursor_style: CursorStyle,
     cursor_visible: Arc<AtomicBool>,
@@ -1196,7 +1197,7 @@ impl MacWindow {
                     foreground_executor,
                     native_window,
                     native_view: native_view_ptr,
-                    blurred_view: None,
+                    background_view: None,
                     background_appearance: WindowBackgroundAppearance::Opaque,
                     cursor_style: CursorStyle::Arrow,
                     cursor_visible,
@@ -2054,43 +2055,36 @@ impl PlatformWindow for MacWindow {
 
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
         let mut this = self.0.as_ref().lock();
+        if this.background_appearance == background_appearance && this.background_view.is_some() {
+            return;
+        }
         this.background_appearance = background_appearance;
-
         let opaque = background_appearance == WindowBackgroundAppearance::Opaque;
         this.renderer.update_transparency(!opaque);
+        this.native_views.background = None;
+        let window = this.native_window().retain();
+        let previous = this.background_view.take();
+        // AppKit can call back into the window when the view hierarchy changes.
+        drop(this);
 
-        unsafe {
-            let _: () = msg_send![this.native_window, setOpaque: opaque.to_objc()];
-            let background_color = if opaque {
-                NSColor::colorWithSRGBRed_green_blue_alpha(0f64, 0f64, 0f64, 1f64)
-            } else {
-                // Not using `+[NSColor clearColor]` to avoid broken shadow.
-                NSColor::colorWithSRGBRed_green_blue_alpha(0f64, 0f64, 0f64, 0.0001)
-            };
-            let _: () = msg_send![this.native_window, setBackgroundColor: &*background_color];
-            this.native_views.background = None;
-
-            if background_appearance != WindowBackgroundAppearance::Blurred {
-                if let Some(blur_view) = this.blurred_view {
-                    let _: () = msg_send![blur_view, removeFromSuperview];
-                    this.blurred_view = None;
-                }
-            } else if this.blurred_view.is_none() {
-                let content_view: *mut AnyObject = msg_send![this.native_window, contentView];
-                let frame: NSRect = msg_send![content_view, bounds];
-                let blur_view: *mut AnyObject = msg_send![BLURRED_VIEW_CLASS, alloc];
-                let blur_view: *mut AnyObject = msg_send![blur_view, initWithFrame: frame];
-                let _: () = msg_send![blur_view, setAutoresizingMask: NSAutoresizingMaskOptions::ViewWidthSizable
-                        | NSAutoresizingMaskOptions::ViewHeightSizable];
-
-                let _: () = msg_send![
-                    content_view,
-                    addSubview: blur_view,
-                    positioned: NSWindowOrderingMode::Below,
-                    relativeTo: ptr::null_mut::<AnyObject>()
-                ];
-                this.blurred_view = Some(msg_send![blur_view, autorelease]);
-            }
+        window.setOpaque(opaque);
+        // A completely clear background breaks the window shadow.
+        let alpha = if opaque { 1. } else { 0.0001 };
+        window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
+            0., 0., 0., alpha,
+        )));
+        if let Some(previous) = previous {
+            previous.removeFromSuperview();
+        }
+        if let Some(content) = window.contentView()
+            && let Some(view) = background_view(background_appearance, content.bounds())
+        {
+            view.setAutoresizingMask(
+                NSAutoresizingMaskOptions::ViewWidthSizable
+                    | NSAutoresizingMaskOptions::ViewHeightSizable,
+            );
+            content.addSubview_positioned_relativeTo(&view, NSWindowOrderingMode::Below, None);
+            self.0.lock().background_view = Some(view);
         }
     }
 
@@ -4410,14 +4404,43 @@ fn display_id_for_screen(screen: *mut AnyObject) -> Option<CGDirectDisplayID> {
     }
 }
 
+fn background_view(
+    appearance: WindowBackgroundAppearance,
+    frame: NSRect,
+) -> Option<Retained<NSView>> {
+    use WindowBackgroundAppearance::*;
+
+    let new_view = |class: &AnyClass| -> Option<Retained<NSView>> {
+        // SAFETY: Both classes below are NSView subclasses initialized on the main thread.
+        unsafe {
+            let view: Allocated<NSView> = msg_send![class, alloc];
+            msg_send![view, initWithFrame: frame]
+        }
+    };
+    let blurred = || new_view(AnyClass::get(BLURRED_VIEW_CLASS)?);
+    match appearance {
+        // Look up the class at runtime so the same binary runs on macOS before 26.
+        LiquidGlass => AnyClass::get(c"NSGlassEffectView")
+            .and_then(new_view)
+            .or_else(blurred),
+        Blurred => blurred(),
+        Opaque | Transparent | MicaBackdrop | MicaAltBackdrop => None,
+    }
+}
+
 extern "C" fn blurred_view_init_with_frame(
     this: &AnyObject,
     _: Sel,
     frame: NSRect,
 ) -> *mut AnyObject {
+    // SAFETY: AppKit calls this initializer on a BlurredView, a subclass of
+    // NSVisualEffectView. Configure the instance returned by the superclass.
     unsafe {
         let view: *mut AnyObject =
             msg_send![super(this, class!(NSVisualEffectView)), initWithFrame: frame];
+        if view.is_null() {
+            return view;
+        }
         // A window-background material, whose tint and extra saturation
         // `blurred_view_update_layer` strips, leaving only the blur. `Selection`, used before,
         // has no `CABackdropLayer` on macOS 27, so nothing behind the window was blurred. (Setting

@@ -2207,9 +2207,9 @@ fn system_backdrop(
         MicaAltBackdrop => Some(DWMSBT_TABBEDWINDOW),
         // The accent policy doesn't clear a system backdrop. Leave DWM's default
         // alone until the window has used Mica.
-        Opaque | Transparent | Blurred => match previous {
+        Opaque | Transparent | Blurred | LiquidGlass => match previous {
             MicaBackdrop | MicaAltBackdrop => Some(DWMSBT_NONE),
-            Opaque | Transparent | Blurred => None,
+            Opaque | Transparent | Blurred | LiquidGlass => None,
         },
     }
 }
@@ -2220,7 +2220,7 @@ fn apply_background_appearance(
     current: &Cell<WindowBackgroundAppearance>,
     next: WindowBackgroundAppearance,
 ) -> Result<()> {
-    use WindowBackgroundAppearance::{Blurred, MicaAltBackdrop, MicaBackdrop, Opaque, Transparent};
+    use WindowBackgroundAppearance::*;
 
     if build_number >= 22621
         && let Some(backdrop) = system_backdrop(current.get(), next)
@@ -2240,7 +2240,9 @@ fn apply_background_appearance(
     match next {
         Opaque => set_window_composition_attribute(hwnd, build_number, None, 0),
         Transparent => set_window_composition_attribute(hwnd, build_number, None, 2),
-        Blurred => set_window_composition_attribute(hwnd, build_number, Some((0, 0, 0, 0)), 4),
+        Blurred | LiquidGlass => {
+            set_window_composition_attribute(hwnd, build_number, Some((0, 0, 0, 0)), 4)
+        }
         MicaBackdrop | MicaAltBackdrop => {}
     }
     Ok(())
@@ -3802,7 +3804,7 @@ mod tests {
         use gpui::WindowBackgroundAppearance::*;
         use windows::Win32::Graphics::Dwm::{DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW};
 
-        let ordinary = [Opaque, Transparent, Blurred];
+        let ordinary = [Opaque, Transparent, Blurred, LiquidGlass];
         let mica = [MicaBackdrop, MicaAltBackdrop];
         for previous in ordinary.into_iter().chain(mica) {
             assert_eq!(
